@@ -43,7 +43,7 @@ Si cambias archivos: sube `VERSION` en `sw.js` y, si cambia la forma de `game` o
 | Comando | Qué cubre |
 |---|---|
 | `test` | motor, flujo y 80 partidas completas con bots y cartas aleatorias (Node) |
-| `test:ui` | interfaz local: reparto, guiado, noche, puntuación |
+| `test:ui` | interfaz local: reparto, guiado, noche, puntuación, regresiones y diseño en 5 tamaños de pantalla (`ui-fallos.js`) |
 | `test:pwa` | manifest, iconos, service worker, arranque sin conexión |
 | `test:persistencia` | configuración y partida local al recargar |
 | `test:net` | transporte PeerJS con servidor de señalización local |
@@ -72,6 +72,10 @@ Supuestos donde el libro no concreta: quien llega vivo cobra supervivencia aunqu
 - Borracho enamorado nunca gana por linchamiento. Ladrón que roba al Niño Salvaje no pregunta Modelo. Careto que cambia su propia carta: poder gastado.
 - Lobos: gana la víctima más votada; el empate lo decide el azar (narrador automático) o el narrador (humano). Se dice qué personajes se despiertan, pero cada paso de noche dura un mínimo para no revelar por el tiempo quién sigue vivo.
 - Tras el recuento de votos con empate: decide la Insignia; sin Insignia se repite entre los empatados y, si sigue, no se elimina a nadie.
+
+- Empate técnico (tantos lobos como aldeanos): no cierra la partida solo, porque cartas como la Bruja aún pueden darle la vuelta. El narrador lo declara desde «🏁 Fin». El narrador automático sigue hasta el final.
+- Se llama a todos los personajes elegidos, también a los que quedan en las 2 cartas sobrantes del Ladrón, para no delatar cuáles faltan.
+- «Deshacer» guarda las últimas 40 decisiones en memoria (se pierden al recargar) y no está disponible con acciones desde los móviles.
 
 ## Pendiente
 Las imágenes (licencia open source de `estaminestudio.com`, crédito en el README) se cargan desde su web y sin conexión se ven emojis hasta haberlas visto una vez), decisión sobre TURN y pruebas con móviles reales de todo lo anterior (todo se ha probado con navegadores de pruebas).

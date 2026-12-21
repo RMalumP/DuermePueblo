@@ -12,9 +12,9 @@ const C=_PD.C;
 function inPlay(game,cfg,rk){if(rk==='apaixonados')return !!cfg.optional['cupido'];return game.deck.includes(rk);}
 function pasos(game,cfg){
   const list=[],has=k=>inPlay(game,cfg,k);
-  const add=(k,em,t,tx,ac)=>{if(k===null||has(k))list.push({em,title:t,text:tx,action:ac,phase:'norm'});};
+  const add=(k,em,t,tx,ac)=>{if(k===null||has(k))list.push({em,title:t,text:tx,action:ac,phase:'norm',rol:k});};
   if(game.night===1&&!game.firstNightDone){
-    const p=(k,em,t,tx,ac)=>{if(k===null||has(k))list.push({em,title:t,text:tx,action:ac,phase:'prelim'});};
+    const p=(k,em,t,tx,ac)=>{if(k===null||has(k))list.push({em,title:t,text:tx,action:ac,phase:'prelim',rol:k});};
     p(null,"🌙","El pueblo se duerme","Pide a todos que cierren los ojos.",null);
     p("ladron","💰","Ladrón",game.ladronLeftover?"El Ladrón está entre las 2 cartas sobrantes: nadie lo tiene. Haz como si lo despertaras.":(game.ladronChosen?"El Ladrón ya eligió su carta.":"El Ladrón acaba de recibir su asignación."),game.ladronChosen?null:'ladron');
     if(has('ladron')&&cfg.ladronMode==='intercambio'&&game.ladronChosen&&game.ladronStolenCard){

@@ -546,7 +546,7 @@ function renderJugador(){
   renderAccion(v&&(!comp?v:null)||null);
   renderChat(v,p,comp);
   const pp=$('pjPuntos');
-  if(p.puntos&&p.puntos.length){pp.style.display='block';pp.innerHTML='<h2 class="section">Puntuación</h2>'+p.puntos.map(r=>'<div class="res-row"><div class="rnum">'+r.t+'</div><div class="rinfo"><div class="rpn">'+esc(r.n)+'</div><div class="rroles" style="font-size:11.5px;color:var(--muted)">'+(r.d||'—')+'</div></div></div>').join('');}
+  if(p.puntos&&p.puntos.length){pp.style.display='block';pp.innerHTML='<h2 class="section">Puntuación</h2>'+p.puntos.map(r=>'<div class="res-row"><div class="rnum">'+r.t+'</div><div class="rinfo"><div class="rpn">'+esc(r.n)+'</div><div class="rroles" style="font-size:12px;color:var(--muted)">'+(r.d||'—')+'</div></div></div>').join('');}
   else pp.style.display='none';
   const est=$('pjEstado');est.innerHTML='';
   if(!v){est.innerHTML='<div class="hint">Esperando tu carta…</div>';}
@@ -573,13 +573,13 @@ function renderJugador(){
   if(key!==O.cartasKey){
     O.cartasKey=key;const st=$('pjCards');st.innerHTML='';
     if(v){
-      const wrap=mk('div','flip-multi');
+      const wrap=mk('div','flip-multi'+(v.cartas.length>1?' two':''));
       v.cartas.forEach(rk=>{
         const c=C[rk];if(!c)return;
         const flip=mk('div','flip');
         const back=mk('div','face back'),bi=new Image();bi.src=BACK;bi.alt='';bi.onerror=()=>{back.innerHTML='<div class="fallback"><div class="bm">🌙</div><div class="bt">A Aldeia<br>Adormece</div></div>';};back.appendChild(bi);
-        const front=mk('div','face front'),ph=mk('div','photo'),im=new Image();im.src=IMG+c.img[0]+'.png';im.alt=c.n;im.onerror=()=>{ph.innerHTML='<div class="emoji">'+c.em+'</div>';};ph.appendChild(im);
-        front.append(ph,mk('div','meta','<div class="rname">'+c.n+'</div><div class="rteam teamtxt-'+c.t+'">'+teamName(c.t)+'</div>'));
+        const front=mk('div','face front'),ph=mk('div','photo'),im=new Image();im.src=arte(v.idx,rk);im.alt=c.n;im.onerror=()=>{ph.innerHTML='<div class="emoji">'+c.em+'</div>';};ph.appendChild(im);
+        front.append(ph,mk('div','meta','<div class="rname">'+c.n.replace('/','/<wbr>')+'</div><div class="rteam teamtxt-'+c.t+'">'+teamName(c.t)+'</div>'));
         flip.append(back,front);
         flip.onclick=()=>{
           const f=!flip.classList.contains('is-flipped');

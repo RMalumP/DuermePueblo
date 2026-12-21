@@ -59,10 +59,16 @@ function createGame(cfg,rng){
     deck.push('aldeano','aldeano');
     shuffle(deck,rng);
     ladronCards=deck.splice(total,2);
+    // Nunca se empieza sin lobos: si no hay ninguno repartido y el Ladrón no está obligado a coger uno, se cambia por una carta de la mesa.
+    const esLobo=k=>WOLF_ROLES.includes(k);
+    if(!deck.some(esLobo)&&!ladronCards.every(esLobo)){
+      const i=ladronCards.findIndex(esLobo),js=deck.map((k,j)=>k==='ladron'?-1:j).filter(j=>j>=0),j=js[Math.floor(rng()*js.length)];
+      [ladronCards[i],deck[j]]=[deck[j],ladronCards[i]];
+    }
   }else shuffle(deck,rng);
   const assigned=[];let di=0;
   for(let i=0;i<cfg.players;i++){
-    const name=(cfg.names&&cfg.names[i])||('Jugador '+(i+1));
+    const name=((cfg.names&&cfg.names[i])||'').trim()||('Jugador '+(i+1));
     if(i===fixed)assigned.push(mkPlayer(i,name,['narrador'],true));
     else{const r=deck[di++];assigned.push(mkPlayer(i,name,[r],r==='narrador'));}
   }
@@ -70,7 +76,8 @@ function createGame(cfg,rng){
     const cand=assigned.filter(p=>!p.isNar);
     if(cand.length)cand[Math.floor(rng()*cand.length)].insignia=true;
   }
-  const game={assigned,deck,ladronCards,ladronChosen:false,ladronStolenCard:null,ladronLeftover:false,
+  // deck incluye las 2 sobrantes: se llama a todos los personajes elegidos para no delatar cuáles han quedado fuera
+  const game={assigned,deck:deck.concat(ladronCards),ladronCards,ladronChosen:false,ladronStolenCard:null,ladronLeftover:false,
     caretoUsed:false,night:1,day:0,firstNightDone:false,winner:null,pending:[],borrachoWin:null,fixedNarIdx:fixed,infected:null,lastLynched:null,
     narratorNote:forcedNarrator?`Con el Ladrón hace falta un narrador: ${assigned[fixed].name}.`:null};
   if(ladronExt&&!ladronPlayer(game)){game.ladronChosen=true;game.ladronLeftover=true;} // el Ladrón es una de las cartas sobrantes
@@ -106,7 +113,7 @@ function kill(game,idx,cause,night){
   // Rata: si muere de noche infecta al primer Lobo a su izquierda (antes de que el Niño Salvaje se convierta).
   if(night&&p.roles.includes('rata')){
     const w=nextWolfLeft(game,p.idx);
-    if(w){game.infected=w.idx;game.infectedNote=w.idx;}
+    if(w){game.infected=w.idx;game.infectedNote=w.idx;game.infectedNight=game.night;}
   }
   // Enamorado: la pareja muere de pena (pasa por kill: puede ser Cazador, Modelo, portador de la Insignia…).
   if(p.amor){
@@ -130,6 +137,7 @@ function revive(game,idx){
   const p=game.assigned[idx];
   if(!p||p.vivo||p.isNar)return[];
   p.vivo=true;p.revived=true;p.deathCause=null;
+  game.wolfDied=game.assigned.some(x=>!x.vivo&&isWolf(x));
   game.pending=game.pending.filter(x=>x.idx!==idx);
   if(game.borrachoWin===idx)game.borrachoWin=null;
   return[`✚ ${p.name} revive`];
@@ -156,7 +164,15 @@ function setInsignia(game,idx){
 /* ===== ciclo noche / día ===== */
 // La inmunidad y el arresto del Policía solo valen un día: se limpian al empezar la noche siguiente.
 function startNight(game){game.night++;game.assigned.forEach(p=>{p.inmune=false;p.preso=false;});}
-function nextCycle(game){if(game.night===1)game.firstNightDone=true;game.day++;startNight(game);}
+// El día N empieza al resolver la noche N.
+function nextCycle(game){if(game.night===1)game.firstNightDone=true;game.day=game.night;startNight(game);}
+// Modo reparto (sin resolver la noche): al amanecer muere el lobo que la Rata infectó una noche anterior.
+function infeccionAlAmanecer(game){
+  const i=game.infected;
+  if(i===null||i===undefined||!(game.infectedNight<game.night))return[];
+  const p=game.assigned[i];game.infected=null;
+  return p&&p.vivo?[`🐀 ${p.name} muere infectado por la Rata`,...kill(game,i,'infeccion',true)]:[];
+}
 
 /* ===== Niña a distancia (opcional, desactivada por defecto) ===== */
 // En la sala la Niña abre los ojos de verdad. Para partidas a distancia: espía desde su móvil, ve a UN lobo al azar y
@@ -182,7 +198,7 @@ function ladronMustChoose(game){const l=game.ladronCards;return l.length>=2&&l.e
 function ladronChooseExterno(game,idx){
   const p=ladronPlayer(game);
   if((idx===null||idx===undefined)&&ladronMustChoose(game))idx=0;
-  if(p&&idx!==null&&idx!==undefined)p.roles=['ladron',game.ladronCards[idx]];
+  if(p&&idx!==null&&idx!==undefined){p.roles=['ladron',game.ladronCards[idx]];game.initialWolves=game.assigned.filter(isWolf).length;}
   game.ladronCards=[];game.ladronChosen=true;
 }
 // Variante «intercambio» (no está en el libro): roba la carta de otro jugador, que pasa a Aldeano.
@@ -261,6 +277,7 @@ function resolveNight(game,a){
   const rep={muertes:[],info:{},avisos:[],manana:[]},aviso=m=>rep.avisos.push(m),extraM=[];
   const infectado=(game.infected!==null&&game.infected!==undefined)?game.assigned[game.infected]:null;
   game.infected=null;game.infectedNote=null;
+  game.day=game.night;game.lastLynched=null; // el Médium solo oye al linchado del día anterior
   const act={};Object.keys(holders(game)).forEach(k=>{act[k]=actor(game,k);});
   const victims=[]; // {idx,causa}
 
@@ -461,6 +478,7 @@ function extras(game){
 }
 function conExtras(game,w){const ex=extras(game);if(ex.length)w.d+='\n\n'+ex.join('\n');return w;}
 function checkWin(game){
+  if(game.pending.length&&!alivePlayers(game).length)game.pending=[]; // no queda nadie a quien disparar ni a quien dar la Insignia
   if(game.pending.length)return null; // aún hay decisiones por resolver (Cazador, Insignia)
   if(game.borrachoWin!==null&&game.borrachoWin!==undefined)
     return{k:'borracho',em:'🍷',t:'El Borracho gana',d:'¡Lo ha conseguido! Ha convencido al pueblo de que era un lobo y le lincharon en la primera ronda.'};
@@ -475,6 +493,8 @@ function checkWin(game){
     return{k:'enamorados',em:'💘',t:'Los Enamorados ganan',d:'Los dos enamorados han sobrevivido a todos. El amor vence siempre.'};
   if(wolves.length===0)
     return conExtras(game,{k:'aldea',em:'🏘️',t:'Los Aldeanos ganan',d:'¡El pueblo ha triunfado! Los lobos han sido eliminados. Talasnal puede dormir tranquilo.'});
+  if(game.empateTecnico&&wolves.length>=villagers.length)
+    return conExtras(game,{k:'lobos',em:'🐺',t:'Los Lobos ganan',d:'Empate técnico: hay tantos lobos como aldeanos y el pueblo ya no puede defenderse.'});
   if(villagers.length===0){
     if(alive.length===1&&alive[0].roles.includes('loboJudas'))
       return{k:'judas',em:'🗡️',t:'El Lobo Judas gana',d:'El traidor ha eliminado a todos y es el único superviviente. Nadie confiaba en él... y tenían razón.'};
@@ -486,7 +506,7 @@ function checkWin(game){
 function ventajaLobos(game){const a=alivePlayers(game);return a.filter(isWolf).length>=a.filter(p=>!isWolf(p)).length;}
 
 const API={WOLF_ROLES,sumaPoder,puntuar,SURV,NINA_RIESGO,ninaPuede,ninaEspia,revealList,shuffle,recWolvesFor,mkPlayer,isWolf,alivePlayers,selOpt,selWolf,selVillage,narratorPlan,totalCards,capacity,maxWolves,
-  createGame,kill,revive,resolvePending,setInsignia,startNight,nextCycle,neighbors,holders,actor,alfaDisponible,rojoDisponible,inquisidorObjetivos,jabaliHuele,videnteVe,zorraVe,previewVictims,resolveNight,
+  createGame,kill,revive,resolvePending,setInsignia,startNight,nextCycle,infeccionAlAmanecer,neighbors,holders,actor,alfaDisponible,rojoDisponible,inquisidorObjetivos,jabaliHuele,videnteVe,zorraVe,previewVictims,resolveNight,
   puedeSerVotado,votantes,puedeVotarA,tally,herederaElegible,heredar,lynch,setModelo,setEnamorados,ventajaLobos,
   ladronPlayer,ladronMustChoose,ladronChooseExterno,ladronChooseIntercambio,caretoSwap,checkWin};
 if(typeof module!=='undefined')module.exports=API;

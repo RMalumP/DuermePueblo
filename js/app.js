@@ -34,7 +34,7 @@ function renderNarratorOptions(){
   const sel=document.getElementById('narratorSel'),prev=cfg.narrator;
   sel.innerHTML='<option value="random">🎲 Narrador al azar</option>';
   for(let i=0;i<cfg.players;i++){
-    const o=document.createElement('option');o.value=i;o.textContent=(cfg.names[i]||('Jugador '+(i+1)))+' (narrador fijo)';sel.appendChild(o);
+    const o=document.createElement('option');o.value=i;o.textContent=((cfg.names[i]||'').trim()||('Jugador '+(i+1)))+' (narrador fijo)';sel.appendChild(o);
   }
   if(prev==="random"||(prev!=="none"&&prev<cfg.players))sel.value=prev;else{sel.value="random";cfg.narrator="random";}
 }
@@ -44,7 +44,7 @@ function toggleNarrator(){
   const b=document.getElementById('narToggle'),s=document.getElementById('narratorSel');
   if(cfg.narratorEnabled){b.classList.remove('off');b.textContent='Narrador activado · pulsa para jugar sin narrador';s.disabled=false;cfg.narrator=s.value;}
   else{b.classList.add('off');b.textContent='SIN narrador · pulsa para activarlo';s.disabled=true;cfg.narrator="none";}
-  renderNames();
+  clampWolves();syncWolfWarn();renderNames();checkRoleCapacity();
 }
 function renderNames(){
   const box=document.getElementById('namesBox');box.innerHTML='';const fn=fixedNarIdx();
@@ -52,7 +52,8 @@ function renderNames(){
     const row=document.createElement('div');row.className='namerow';const isNar=(i===fn);
     row.innerHTML=`<div class="nbadge">${isNar?'📖':(i+1)}</div>`;
     const inp=document.createElement('input');inp.type='text';inp.placeholder=isNar?'Narrador':('Jugador '+(i+1));inp.value=cfg.names[i]||'';
-    inp.oninput=e=>cfg.names[i]=e.target.value;row.appendChild(inp);box.appendChild(row);
+    inp.maxLength=24;inp.setAttribute('aria-label','Nombre del jugador '+(i+1));
+    inp.oninput=e=>{cfg.names[i]=e.target.value;const n=cfg.narrator;renderNarratorOptions();cfg.narrator=n;};row.appendChild(inp);box.appendChild(row);
   }
 }
 function renderRoles(){
@@ -79,7 +80,7 @@ function renderRoles(){
         sub.innerHTML=`<div class="imode-row">
           <button class="imode-btn${cfg.ladronMode==='externo'?' on':''}" onclick="setMode('ladronMode','externo',event)">🃏 Cartas externas</button>
           <button class="imode-btn${cfg.ladronMode==='intercambio'?' on':''}" onclick="setMode('ladronMode','intercambio',event)">🔄 Intercambio</button>
-        </div><div style="font-size:11px;color:var(--muted);margin-top:6px;padding-left:2px">${cfg.ladronMode==='externo'?'Ve 2 cartas sobrantes y elige una':'Intercambia cualquier carta con la de otro jugador'}</div>`;
+        </div><div style="font-size:12px;color:var(--muted);margin-top:6px;padding-left:2px">${cfg.ladronMode==='externo'?'Ve 2 cartas sobrantes y elige una':'Roba la carta de otro jugador, que pasa a ser Aldeano'}</div>`;
         div.appendChild(sub);
       }
     }
@@ -117,6 +118,7 @@ function aplicarOpcionesUI(){
   f('btnAccionesMovil',cfg.accionesMovil,'📱 Acciones desde los móviles');
   f('btnNarradorAuto',cfg.narradorAuto,'🤖 Narrador automático');
   pickMode(cfg.mode);
+  document.getElementById('tmBox').style.display=cfg.narradorAuto?'':'none';
   const t=cfg.tiempos||{noche:30,debate:120,voto:45};
   [['tmNoche','noche'],['tmDebate','debate'],['tmVoto','voto']].forEach(([id,k])=>{const s=document.getElementById(id);if(s)s.value=String(t[k]);});
 }
@@ -142,7 +144,7 @@ function showAlguacilBtns(){
 // Partida online: el anfitrión es el narrador (no juega) y cada jugador ve su carta en su propio móvil, así que no hay reparto pasando el teléfono.
 function startOnlineGame(pids,seatIds){
   if(!checkRoleCapacity()){document.getElementById('rolesCollap').classList.add('open');return false;}
-  game=newGameState();
+  game=newGameState();hist=[];
   game.assigned.forEach((p,i)=>{p.pid=pids[i]||null;p.seat=(seatIds&&seatIds[i])||p.pid;});
   game.revealList=[];game.online=true;
   showAlguacilBtns();hideWinBanner();
@@ -152,19 +154,48 @@ function startOnlineGame(pids,seatIds){
 function startGame(){
   if(window.Online&&Online.activo()&&Online.esAnfitrion()){Online.repartir();return;}
   if(!checkRoleCapacity()){document.getElementById('rolesCollap').classList.add('open');return;}
-  game=newGameState();
+  game=newGameState();hist=[];
   game.revealList=Engine.revealList(game);
-  ['alguacilBtn1','alguacilBtn2'].forEach(id=>{
-    const el=document.getElementById(id);if(el)el.style.display=(cfg.optional['insignia']&&cfg.insigniaMode==='vote')?'block':'none';
-  });
-  ['1','2'].forEach(n=>{const b=document.getElementById('winBanner'+n);if(b)b.classList.remove('show');});
+  showAlguacilBtns();
+  hideWinBanner();cerrarModales();precargarCartas();
   show('scr-reveal');renderReveal();
   if(game.narratorNote)toast(game.narratorNote);
 }
 
+/* ===== DESHACER: copia de la partida antes de cada decisión ===== */
+let hist=[];
+function snap(tipo){
+  if(fasePhones())return; // con preguntas abiertas en los móviles no se puede volver atrás sin descuadrarlos
+  hist.push({tipo:tipo||'accion',g:JSON.stringify(game)});if(hist.length>40)hist.shift();
+}
+function restaurarCopia(h){
+  const sumado=game.sumado;
+  game=JSON.parse(h.g);game.sumado=sumado||game.sumado;game.revealList=game.online?[]:Engine.revealList(game);game.ladronCallback=null;
+  cerrarModales();closeSheet();
+  if(cfg.mode===1)renderGameInfo();else{renderStep();renderPlayersMini();}
+  afterAct();
+}
+function deshacer(){
+  if(fasePhones()){toast('Con acciones desde los móviles no se puede deshacer: corrige tocando al jugador');return;}
+  const h=hist.pop();if(!h){toast('Nada que deshacer');return;}
+  restaurarCopia(h);toast('↶ Deshecho');
+}
+function cerrarModales(){document.querySelectorAll('.modal-bg.open').forEach(m=>m.classList.remove('open'));}
+
 /* ===== REVEAL ===== */
+// Ilustración fija por jugador: no cambia al volver a mirar la carta.
+function arte(idx,rk){const l=C[rk].img;return IMG+l[idx%l.length]+'.png';}
+function precargarCartas(){[BACK,...game.assigned.flatMap(p=>cardsOf(p).map(rk=>arte(p.idx,rk)))].forEach(u=>{new Image().src=u;});}
 function cardsOf(p){const arr=p.roles.slice();if(p.insignia)arr.push('insignia');return arr;}
 function renderReveal(){
+  const fin=!!game.reveal.done,$=id=>document.getElementById(id);
+  $('rvNext').style.display=fin?'none':'';$('rvAgain').style.display=fin?'block':'none';
+  if(fin){ // todos han visto su carta: el móvil pasa al narrador sin enseñar ninguna
+    const nar=game.assigned.find(p=>p.isNar);
+    $('rvTurn').textContent=nar?'Pásale el teléfono al narrador':'Reparto terminado';$('rvName').textContent=nar?nar.name:'¡A jugar!';
+    $('rvProg').textContent='Todos han visto su carta';$('flipStage').innerHTML='<div class="reveal-end">🌙</div>';$('rvStart').style.display='block';return;
+  }
+  $('rvTurn').textContent='Pásale el teléfono a';
   const p=game.revealList[game.reveal.idx];
   game.reveal.flipped=false;
   document.getElementById('rvName').textContent=p.name;
@@ -176,11 +207,13 @@ function renderReveal(){
 function setFlipped(f){
   game.reveal.flipped=f;
   document.querySelectorAll('#flipStage .flip').forEach(el=>el.classList.toggle('is-flipped',f));
-  document.getElementById('rvNext').textContent=f?'Ocultar y siguiente ›':'Ver mi carta';
+  const ultimo=game.reveal.idx===game.revealList.length-1;
+  document.getElementById('rvNext').textContent=f?(ultimo?'Ocultar y terminar ›':'Ocultar y siguiente ›'):'Ver mi carta';
+  if(f&&ultimo){game.reveal.allSeen=true;document.getElementById('rvStart').style.display='block';}
 }
 function renderFlip(p){
   const stage=document.getElementById('flipStage');stage.innerHTML='';
-  const wrap=document.createElement('div');wrap.className='flip-multi';
+  const wrap=document.createElement('div');wrap.className='flip-multi'+(cardsOf(p).length>1?' two':'');
   cardsOf(p).forEach(rk=>{
     const flip=document.createElement('div');flip.className='flip';
     flip.onclick=()=>{if(!game.reveal.busy)setFlipped(!game.reveal.flipped);};
@@ -190,11 +223,11 @@ function renderFlip(p){
     back.appendChild(bimg);
     const c=C[rk];const front=document.createElement('div');front.className='face front';
     const photo=document.createElement('div');photo.className='photo';
-    const img=document.createElement('img');img.src=IMG+c.img[Math.floor(Math.random()*c.img.length)]+'.png';img.alt=c.n;
+    const img=document.createElement('img');img.src=arte(p.idx,rk);img.alt=c.n;
     img.onerror=()=>{photo.innerHTML=`<div class="emoji">${c.em}</div>`;};
     photo.appendChild(img);
     const meta=document.createElement('div');meta.className='meta';
-    meta.innerHTML=`<div class="rname">${c.n}</div><div class="rteam teamtxt-${c.t}">${teamName(c.t)}</div>`;
+    meta.innerHTML=`<div class="rname">${c.n.replace("/","/<wbr>")}</div><div class="rteam teamtxt-${c.t}">${teamName(c.t)}</div>`;
     front.appendChild(photo);front.appendChild(meta);flip.appendChild(back);flip.appendChild(front);wrap.appendChild(flip);
   });
   stage.appendChild(wrap);
@@ -202,16 +235,19 @@ function renderFlip(p){
 function teamName(t){return t==='lobo'?'Lobos':(t==='aldea'?'Aldea':'Neutral');}
 function revealNext(){
   if(game.reveal.busy)return;
-  if(!game.reveal.flipped){
-    setFlipped(true);
-    if(game.reveal.idx===game.revealList.length-1){game.reveal.allSeen=true;document.getElementById('rvStart').style.display='block';}
-    return;
-  }
+  if(!game.reveal.flipped){setFlipped(true);return;}
   // se tapa la carta y, cuando termina el giro, se pasa al siguiente jugador (nunca se ve la carta ajena)
   game.reveal.busy=true;setFlipped(false);
   game.reveal.seen=Math.max(game.reveal.seen,game.reveal.idx+1);
-  setTimeout(()=>{game.reveal.idx=(game.reveal.idx+1)%game.revealList.length;game.reveal.busy=false;renderReveal();},450);
+  const g=game;
+  setTimeout(()=>{
+    if(game!==g)return;
+    g.reveal.busy=false;
+    if(g.reveal.idx>=g.revealList.length-1)g.reveal.done=true;else g.reveal.idx++;
+    renderReveal();
+  },450);
 }
+function repasarCartas(){Object.assign(game.reveal,{idx:0,done:false,flipped:false});renderReveal();}
 // goToGame: en guiado lo gestiona el paso del Ladrón; en reparto se abre al entrar al juego
 function goToGame(){
   proceedToGame();
@@ -251,7 +287,7 @@ function showLadronModal(){
       const btn=document.createElement('button');btn.className='btn btn-ghost btn-sm';btn.textContent='Mantener mi carta actual';
       btn.onclick=()=>chooseLadronExterno(null);body.appendChild(btn);
     }
-    const note=document.createElement('p');note.style.cssText='font-size:11px;color:var(--muted);text-align:center;margin-top:8px';
+    const note=document.createElement('p');note.style.cssText='font-size:12px;color:var(--muted);text-align:center;margin-top:8px';
     note.textContent='La carta no elegida y la del Ladrón se descartan.';body.appendChild(note);
   } else {
     const intro=document.createElement('p');intro.style.cssText='font-size:14px;color:var(--cream-d)';
@@ -271,6 +307,7 @@ function showLadronModal(){
   document.getElementById('ladronModal').classList.add('open');
 }
 function chooseLadronExterno(idx){
+  snap();
   Engine.ladronChooseExterno(game,idx);
   closeLadronModal();
   const cb=game.ladronCallback;game.ladronCallback=null;
@@ -279,6 +316,7 @@ function chooseLadronExterno(idx){
   else{renderDeathGrid();}
 }
 function chooseLadronIntercambio(targetIdx){
+  snap();
   const ev=Engine.ladronChooseIntercambio(game,targetIdx);
   if(ev.length)toast(ev[0]);
   closeLadronModal();
@@ -287,7 +325,7 @@ function chooseLadronIntercambio(targetIdx){
   const cb=game.ladronCallback;game.ladronCallback=null;
   if(cb){cb();return;}
   if(cfg.mode===2){renderStep();renderPlayersMini();}
-  else{renderDeathGrid();}
+  else{renderDeathGrid();if(game.ladronStolenCard)showLadronRobadoCard();}
 }
 function closeLadronModal(){document.getElementById('ladronModal').classList.remove('open');}
 function updateLadronRobadoBtn(){
@@ -303,7 +341,8 @@ function showLadronRobadoCard(){
   const m=document.getElementById('ladronRobadoModal');
   document.getElementById('lrmEm').textContent=c.em;
   document.getElementById('lrmN').textContent=c.n;
-  document.getElementById('lrmT').textContent='Esta era la carta original';
+  const rob=game.assigned.find(p=>p.robado),lad=Engine.ladronPlayer(game);
+  document.getElementById('lrmT').textContent=(lad?'Enséñasela solo a '+lad.name+': ahora es suya. ':'')+(rob?'Avisa en secreto a '+rob.name+': ahora es Aldeano.':'');
   const img=document.getElementById('lrmImg');
   if(c.img&&c.img.length){img.src=IMG+c.img[0]+'.png';img.style.display='block';img.onerror=()=>img.style.display='none';}
   else img.style.display='none';
@@ -352,6 +391,7 @@ function showCazadorModal(deadIdx){
   document.getElementById('cazadorModal').classList.add('open');
 }
 function resolveCazador(targetIdx){
+  snap();
   document.getElementById('cazadorModal').classList.remove('open');
   const ev=Engine.resolvePending(game,'cazador',targetIdx);
   afterAct();if(ev.length)toast(ev[0]);
@@ -363,15 +403,15 @@ function showAlguacilModal(sucesion){
   const list=document.getElementById('alguacilList');list.innerHTML='';
   document.getElementById('alguacilTxt').textContent=sucesion===true?'El portador de la Insignia ha muerto. Nombra a su sucesor (su voto valdrá por dos):':'Elige al portador del Alguacil/Insignia. Su voto valdrá por dos.';
   const cur=game.assigned.find(p=>p.insignia);
-  if(cur)list.innerHTML+=`<p style="font-size:13px;color:var(--gold);margin-bottom:10px">👮 Alguacil actual: <b>${esc(cur.name)}</b></p>`;
+  if(cur)list.innerHTML+=`<p style="font-size:13px;color:var(--gold);margin-bottom:10px">🏅 Alguacil actual: <b>${esc(cur.name)}</b></p>`;
   game.assigned.filter(p=>!p.isNar&&p.vivo).forEach(p=>{
     const div=document.createElement('div');div.className='alg-player';
-    div.innerHTML=`<div class="ap-num">${p.idx+1}</div><div class="ap-name">${esc(p.name)}</div>${p.insignia?'<div class="ap-cur">👮 actual</div>':''}`;
+    div.innerHTML=`<div class="ap-num">${p.idx+1}</div><div class="ap-name">${esc(p.name)}</div>${p.insignia?'<div class="ap-cur">🏅 actual</div>':''}`;
     div.onclick=()=>{
-      document.getElementById('alguacilModal').classList.remove('open');
+      snap();document.getElementById('alguacilModal').classList.remove('open');
       if(game.pending.some(x=>x.tipo==='insignia')){Engine.resolvePending(game,'insignia',p.idx);}
       else Engine.setInsignia(game,p.idx);
-      afterAct();toast(`👮 Alguacil: ${p.name}`);
+      afterAct();toast(`🏅 Alguacil: ${p.name}`);
     };
     list.appendChild(div);
   });
@@ -379,7 +419,7 @@ function showAlguacilModal(sucesion){
 }
 function closeAlguacilModal(){
   document.getElementById('alguacilModal').classList.remove('open');
-  if(game.pending.some(x=>x.tipo==='insignia')){Engine.resolvePending(game,'insignia',null);afterAct();}
+  if(game.pending.some(x=>x.tipo==='insignia')){snap();Engine.resolvePending(game,'insignia',null);afterAct();}
 }
 /* ===== WIN DETECTION ===== */
 function showWinBanner(w){
@@ -434,9 +474,10 @@ function showFinModal(){
   const body=document.getElementById('finBody');
   const w=Engine.checkWin(game);
   if(w){
-    body.innerHTML=`<div class="win-modal-msg"><span class="wme">${w.em}</span><div class="wmt">${w.t}</div><div class="wmd">${w.d}</div></div>
+    body.innerHTML=`<div class="win-modal-msg"><span class="wme">${w.em}</span><div class="wmt">${w.t}</div><div class="wmd">${esc(w.d)}</div></div>
       <div id="puntosBox"></div>
-      <button class="btn btn-primary" onclick="confirmHome();closeFinModal()" style="margin-top:4px">🏠 Nueva partida</button>`;
+      ${game.online?'':'<button class="btn btn-primary" onclick="startGame()">🔁 Jugar otra vez</button>'}
+      <button class="btn btn-ghost" onclick="if(confirmHome())closeFinModal()">🏠 ${game.online?'Volver a la sala':'Cambiar la configuración'}</button>`;
     renderPuntos(w);
   } else {
     const alive=game.assigned.filter(p=>p.vivo&&!p.isNar);
@@ -447,10 +488,13 @@ function showFinModal(){
     const wolves=alive.filter(p=>Engine.isWolf(p));
     const vil=alive.filter(p=>!Engine.isWolf(p));
     html+=`<div style="font-size:12px;font-family:var(--disp);text-transform:uppercase;letter-spacing:.06em;color:var(--muted)">🐺 Lobos vivos: ${wolves.length} · 🏘️ Aldeanos vivos: ${vil.length}</div>`;
+    if(wolves.length&&Engine.ventajaLobos(game))html+='<button class="btn btn-dark btn-sm" onclick="declararEmpate()">🐺 Empate técnico: dar la victoria a los lobos</button>';
     body.innerHTML=html;
   }
   document.getElementById('finModal').classList.add('open');
 }
+// Con tantos lobos como aldeanos el narrador puede cerrar la partida (hay cartas, como la Bruja, que aún podrían darle la vuelta).
+function declararEmpate(){snap();game.empateTecnico=true;closeFinModal();afterAct();}
 /* ===== PUNTUACIÓN Y MARCADOR ===== */
 function renderPuntos(w){
   const box=document.getElementById('puntosBox');if(!box)return;
@@ -459,8 +503,8 @@ function renderPuntos(w){
   let h='<h2 class="section" style="margin-top:14px">Puntuación</h2>';
   rows.forEach(r=>{
     const det=[r.equipo?'equipo '+r.equipo:'',r.superv?'superv. '+r.superv:'',r.poder?'poder '+(r.poder>0?'+':'')+r.poder:'',r.pareja?'pareja '+r.pareja:''].filter(Boolean).join(' · ')||'—';
-    h+=`<div class="res-row"><div class="rnum">${r.total}</div><div class="rinfo"><div class="rpn">${esc(r.name)}</div><div class="rroles" style="font-size:11.5px;color:var(--muted)">${det}${r.detalle.length?'<br>'+r.detalle.map(esc).join('<br>'):''}</div></div>
-      <button class="rnd" style="width:34px;height:34px;font-size:18px" onclick="ajustePuntos(${r.idx},-1)">−</button><button class="rnd" style="width:34px;height:34px;font-size:18px" onclick="ajustePuntos(${r.idx},1)">+</button></div>`;
+    h+=`<div class="res-row"><div class="rnum">${r.total}</div><div class="rinfo"><div class="rpn">${esc(r.name)}</div><div class="rroles" style="font-size:12px;color:var(--muted)">${det}${r.detalle.length?'<br>'+r.detalle.map(esc).join('<br>'):''}</div></div>
+      <button class="rnd" style="width:44px;height:44px;font-size:20px" onclick="ajustePuntos(${r.idx},-1)">−</button><button class="rnd" style="width:44px;height:44px;font-size:20px" onclick="ajustePuntos(${r.idx},1)">+</button></div>`;
   });
   if(nina)h+=`<button class="btn-toggle${game.ninaDenuncio?' on':''}" onclick="toggleNinaDenuncia()">👧 La Niña denunció a los lobos (+3)${game.ninaDenuncio?' ✓':''}</button>`;
   h+=`<button class="btn btn-dark btn-sm" ${game.sumado?'disabled':''} onclick="sumarMarcador()">${game.sumado?'✓ Sumado al marcador':'➕ Sumar al marcador'}</button>`;
@@ -495,7 +539,12 @@ function renderGameInfo(){
   document.getElementById('g1Night').textContent=game.night;document.getElementById('g1Day').textContent=game.day;
   renderOrderList('orderBox1');renderDeathGrid();
 }
-function cycleStep(w){if(w==='night')Engine.startNight(game);else game.day++;document.getElementById('g1Night').textContent=game.night;document.getElementById('g1Day').textContent=game.day;if(window.Online)Online.sync();}
+function cycleStep(w){
+  snap();let ev=[];
+  if(w==='night')Engine.startNight(game);else{game.day++;ev=Engine.infeccionAlAmanecer(game);}
+  document.getElementById('g1Night').textContent=game.night;document.getElementById('g1Day').textContent=game.day;
+  afterAct();if(ev.length)toast(ev.join('\n'));
+}
 function renderDeathGrid(){renderMiniInto('deathGrid');}
 function refreshGameUI(){
   renderMiniInto('deathGrid');renderMiniInto('playersMini');renderResults('resBox');
@@ -510,11 +559,14 @@ function renderResults(boxId){
   game.assigned.forEach((p,i)=>{
     const row=document.createElement('div');row.className='res-row';let chips='';
     p.roles.forEach(rk=>{const c=C[rk];if(c)chips+=`<span class="chip ${c.t}">${c.em} ${c.n}</span>`;});
-    if(p.insignia)chips+=`<span class="chip neutro">👮 Alguacil</span>`;
+    if(p.insignia)chips+=`<span class="chip neutro">🏅 Alguacil</span>`;
     if(p.robado)chips+=`<span class="chip rob">🃏 robado</span>`;
     if(p.lobo&&!p.roles.includes('lobo'))chips+=`<span class="chip lobo">🐺 convertido</span>`;
     if(p.amor)chips+=`<span class="chip love">💘 enamorado</span>`;
     if(p.modelo)chips+=`<span class="chip neutro">🎯 modelo</span>`;
+    if(p.inmune)chips+=`<span class="chip aldea">🛡️ inmune</span>`;
+    if(p.preso)chips+=`<span class="chip preso">🚔 preso</span>`;
+    if(p.vivo&&game.infected===p.idx)chips+=`<span class="chip lobo">🐀 infectado</span>`;
     if(p.revived)chips+=`<span class="chip rev">✚ revivido</span>`;
     if(!p.vivo)chips+=`<span class="chip dead">💀 muerto</span>`;
     row.innerHTML=`<div class="rnum">${p.isNar?'📖':(i+1)}</div><div class="rinfo"><div class="rpn">${esc(p.name)}</div><div class="rroles">${chips}</div></div>`;
@@ -523,7 +575,7 @@ function renderResults(boxId){
 }
 
 /* ===== ORDEN ===== */
-function inPlay(rk){if(rk==='apaixonados')return cfg.optional['cupido'];return game.deck.includes(rk);}
+function inPlay(rk){return Flow.inPlay(game,cfg,rk);}
 function renderOrderList(boxId){
   const box=document.getElementById(boxId),steps=buildOrderRef();let html='',last='';
   steps.forEach(s=>{if(s.phase!==last){html+=`<div class="phase-tag">${s.phase}</div>`;last=s.phase;}
@@ -565,17 +617,20 @@ function renderStep(){
   if(game.stepIdx>=game.steps.length)game.stepIdx=game.steps.length-1;
   if(game.stepIdx<0)game.stepIdx=0;
   const s=game.steps[game.stepIdx];
-  document.getElementById('stPhase').textContent=s.phase==='prelim'?'Turno preliminar · 1ª noche':`Turno normal · Noche ${game.night} / Día ${game.day}`;
+  document.getElementById('stPhase').textContent=s.phase==='prelim'?'Turno preliminar · 1ª noche':(['despierta','debate','votacion'].includes(s.action)||game.nightResolved?`Día ${game.night}`:`Noche ${game.night}`);
   document.getElementById('stEmoji').textContent=s.em;document.getElementById('stTitle').textContent=s.title;
   document.getElementById('stText').textContent=s.text;
   document.getElementById('stCount').textContent=`Paso ${game.stepIdx+1} de ${game.steps.length}`;
   document.getElementById('g2Night').textContent=game.night;document.getElementById('g2Day').textContent=game.day;
   const ex=document.getElementById('extraStepUI');ex.innerHTML='';
+  const tit=s.rol&&s.rol!=='apaixonados'?Engine.actor(game,s.rol):null;
+  if(tit&&!(s.rol==='ladron'&&game.ladronChosen))infoBox(ex,'Es <b>'+esc(tit.name)+'</b>');
+  if(s.rol==='apaixonados'){const l=game.assigned.filter(p=>p.amor);infoBox(ex,l.length===2?'💘 '+l.map(p=>'<b>'+esc(p.name)+'</b>').join(' y '):'No hay enamorados: haz como si los despertaras.');}
   if(s.action==='ladron'&&!game.ladronChosen){
     // Auto-abrir modal la primera vez que se llega a este paso
     if(!game.ladronModalShown){
       game.ladronModalShown=true;
-      setTimeout(()=>{game.ladronCallback=null;showLadronModal();},350);
+      const g=game;setTimeout(()=>{if(game===g&&!game.ladronChosen&&document.getElementById('scr-guided').classList.contains('active')){game.ladronCallback=null;showLadronModal();}},350);
     }
     const btn=document.createElement('button');btn.className='btn btn-primary btn-sm';btn.style.marginTop='0';
     btn.textContent='💰 Ver cartas del Ladrón';btn.onclick=()=>{game.ladronCallback=null;showLadronModal();};ex.appendChild(btn);
@@ -600,11 +655,11 @@ function renderStep(){
     const c=C['aldeano'];
     const front=document.createElement('div');front.style.cssText='position:absolute;inset:0;backface-visibility:hidden;transform:rotateY(180deg);border-radius:14px;overflow:hidden;border:2px solid var(--copper);display:flex;flex-direction:column;background:linear-gradient(170deg,#34507a,var(--navy-d));';
     const photo=document.createElement('div');photo.style.cssText='flex:1;display:flex;align-items:center;justify-content:center;background:var(--navy-dd);padding:6px;';
-    const fimg=document.createElement('img');fimg.src=IMG+c.img[Math.floor(Math.random()*c.img.length)]+'.png';fimg.style.cssText='max-width:100%;max-height:100%;object-fit:contain;';
+    const fimg=document.createElement('img');fimg.src=arte(robado?robado.idx:0,'aldeano');fimg.style.cssText='max-width:100%;max-height:100%;object-fit:contain;';
     fimg.onerror=()=>{photo.innerHTML='<div style="font-size:64px">🧑‍🌾</div>';};
     photo.appendChild(fimg);
     const meta=document.createElement('div');meta.style.cssText='padding:8px;background:rgba(0,0,0,.3);text-align:center;';
-    meta.innerHTML=`<div style="font-family:var(--disp);font-weight:700;text-transform:uppercase;font-size:16px;color:var(--cream)">Aldeano</div><div style="font-size:10px;font-family:var(--disp);text-transform:uppercase;letter-spacing:.1em;color:#8fc294;margin-top:2px">Aldea · carta robada</div>`;
+    meta.innerHTML=`<div style="font-family:var(--disp);font-weight:700;text-transform:uppercase;font-size:16px;color:var(--cream)">Aldeano</div><div style="font-size:12px;font-family:var(--disp);text-transform:uppercase;letter-spacing:.1em;color:#8fc294;margin-top:2px">Aldea · carta robada</div>`;
     front.appendChild(photo);front.appendChild(meta);
     miniFlip.appendChild(back);miniFlip.appendChild(front);
     miniFlip.onclick=()=>{flippedR=!flippedR;miniFlip.style.transform=flippedR?'rotateY(180deg)':'';};
@@ -612,9 +667,10 @@ function renderStep(){
     const tapHint=document.createElement('div');tapHint.style.cssText='text-align:center;font-size:12px;color:var(--muted);margin-bottom:6px;font-family:var(--disp);text-transform:uppercase;letter-spacing:.1em;';
     tapHint.textContent='Toca la carta para verla';ex.appendChild(tapHint);
   }
-  if(s.action==='careto'){
+  if(s.action==='careto'&&tit&&!game.nightResolved){
+    const sel=game.acts.careto;if(sel)infoBox(ex,`Intercambio anotado: <b>${nm(sel[0])}</b> ↔ <b>${nm(sel[1])}</b>`,'ok');
     const btn=document.createElement('button');btn.className='btn btn-primary btn-sm';btn.style.marginTop='0';
-    btn.textContent='🎭 Registrar intercambio de cartas';btn.onclick=showCaretoModal;ex.appendChild(btn);
+    btn.textContent=sel?'🎭 Cambiar el intercambio':'🎭 Registrar intercambio de cartas';btn.onclick=showCaretoModal;ex.appendChild(btn);
   }
   if(window.Online)Online.paso();
   renderActionUI(s,ex);
@@ -624,12 +680,27 @@ function renderStep(){
 }
 function nextStep(){
   if(fasePhones()&&game.accionAbierta&&Flow.pendientes(game).length&&game.accionAbierta!=='votacion'&&!confirm('Faltan por responder en sus móviles: '+Flow.pendientes(game).map(i=>game.assigned[i].name).join(', ')+'. ¿Continuar sin su respuesta?'))return;
+  if(game.steps[game.stepIdx].action==='despierta'&&!game.nightResolved){resolverNoche();return;} // sin esto se perderían todas las acciones de la noche
   if(game.stepIdx>=game.steps.length-1){
-    Engine.nextCycle(game);game.stepIdx=0;game.acts={};game.nightResolved=false;game.nightRep=null;renderStep();renderPlayersMini();toast('Noche '+game.night);return;
+    snap('noche');
+    Engine.nextCycle(game);game.stepIdx=0;game.acts={};game.nightResolved=false;game.nightRep=null;game.vote=null;renderStep();renderPlayersMini();toast('Noche '+game.night);return;
   }
   game.stepIdx++;renderStep();renderPlayersMini();
 }
-function prevStep(){if(game.stepIdx>0){game.stepIdx--;renderStep();renderPlayersMini();}}
+function resolverNoche(){
+  snap();
+  const rep=Engine.resolveNight(game,game.acts);
+  game.nightRep=rep;game.nightResolved=true;if(rep.info.careto)game.caretoUsedNight=game.night;
+  if(game.online)rep.manana.forEach(t=>Flow.anunciar(game,t));
+  renderStep();renderPlayersMini();afterAct();
+}
+function prevStep(){
+  if(game.stepIdx>0){game.stepIdx--;renderStep();renderPlayersMini();return;}
+  let i=hist.length-1;while(i>=0&&hist[i].tipo!=='noche')i--;
+  if(i<0||fasePhones()){toast(game.night>1?'No se puede volver a la noche anterior':'Este es el primer paso');return;}
+  if((i<hist.length-1||Object.keys(game.acts).length)&&!confirm('Volverás al final del día anterior y se perderá lo anotado esta noche. ¿Seguir?'))return;
+  const h=hist[i];hist.length=i;restaurarCopia(h);
+}
 function renderPlayersMini(){renderMiniInto('playersMini');}
 function renderMiniInto(boxId){
   const box=document.getElementById(boxId);if(!box)return;box.innerHTML='';
@@ -639,14 +710,15 @@ function renderMiniInto(boxId){
     let tags='';
     if(!p.vivo)tags+='<span class="tag muerto">muerto</span>';
     if(p.revived)tags+='<span class="tag rev">revivido</span>';
-    if(p.insignia)tags+='<span class="tag insignia">👮</span>';
+    if(p.insignia)tags+='<span class="tag insignia">🏅 alguacil</span>';
     if(p.lobo)tags+='<span class="tag lobo">lobo</span>';
     if(p.amor)tags+='<span class="tag amor">amor</span>';
     if(p.modelo)tags+='<span class="tag modelo">modelo</span>';
     if(p.inmune)tags+='<span class="tag inmune">inmune</span>';
     if(p.preso)tags+='<span class="tag preso">preso</span>';
+    if(p.vivo&&game.infected===p.idx)tags+='<span class="tag lobo">infectado</span>';
     if(window.Online&&p.pid&&Online.offline(p.pid))tags+='<span class="tag">📴 sin conexión</span>';
-    div.innerHTML=`<div class="pmn"><span class="pe">${i+1}</span>${esc(p.name)}</div><div class="pmtags">${tags}</div>`;
+    div.innerHTML=`<div class="pmn"><span class="pe">${i+1}</span><span>${esc(p.name)}</span></div>${tags?`<div class="pmtags">${tags}</div>`:''}`;
     div.onclick=()=>openSheet(i);box.appendChild(div);
   });
 }
@@ -694,8 +766,9 @@ function renderActionUI(s,ex){
   const a=s.action;if(!a)return;
   if(fasePhones()&&game.accionAbierta===a)estadoMovil(ex);
   const role=ACTOR_DE[a];
-  if(role&&a!=='modelo'&&a!=='amor'&&!Engine.actor(game,role)){
-    infoBox(ex,'Este personaje no está vivo: haz como si lo despertaras, sin que decida nada.','warn2');return;
+  if(game.nightResolved&&!['despierta','debate','votacion'].includes(a)){infoBox(ex,'Esta noche ya está resuelta. Usa «Deshacer» para cambiarla.','warn2');return;}
+  if(role&&!Engine.actor(game,role)){
+    infoBox(ex,'Nadie vivo tiene este personaje: haz como si lo despertaras, sin que decida nada.','warn2');return;
   }
   const notWolf=p=>!Engine.isWolf(p);
   if(a==='modelo'){
@@ -762,12 +835,7 @@ function renderActionUI(s,ex){
     if(!game.nightResolved){
       infoBox(ex,'Cuando hayas introducido todas las acciones de la noche, resuélvela.');
       const b=document.createElement('button');b.className='btn btn-primary btn-sm';b.style.marginTop='0';b.textContent='🌅 Resolver la noche y despertar a la aldea';
-      b.onclick=()=>{
-        const rep=Engine.resolveNight(game,game.acts);
-        game.nightRep=rep;game.nightResolved=true;if(rep.info.careto)game.caretoUsedNight=game.night;
-        if(game.online)rep.manana.forEach(t=>Flow.anunciar(game,t));
-        renderStep();renderPlayersMini();afterAct();
-      };
+      b.onclick=resolverNoche;
       ex.appendChild(b);
     }else{
       const r=game.nightRep;
@@ -782,10 +850,10 @@ function renderActionUI(s,ex){
     const pr=game.assigned.filter(p=>p.preso&&p.vivo).map(p=>esc(p.name)),im=game.assigned.filter(p=>p.inmune&&p.vivo).map(p=>esc(p.name));
     if(pr.length)infoBox(ex,'🚔 Arrestado (no vota ni habla): <b>'+pr.join(', ')+'</b>');
     if(im.length)infoBox(ex,'🛡️ Inmune (no puede ser votado): <b>'+im.join(', ')+'</b>');
-    if(Engine.ventajaLobos(game))infoBox(ex,'⚠️ Hay tantos lobos como aldeanos: un empate favorece a los lobos.','warn2');
+    if(!game.winner&&Engine.ventajaLobos(game))infoBox(ex,'⚠️ Hay tantos lobos como aldeanos: un empate favorece a los lobos. Desde «🏁 Fin» puedes darles la victoria por empate técnico.','warn2');
   }else if(a==='votacion'){
+    if(game.votoNoche===game.night){infoBox(ex,game.linchadoHoy===null?'✓ Hoy no se elimina a nadie.':'✓ Linchado hoy: <b>'+nm(game.linchadoHoy)+'</b>','ok');return;}
     const b=document.createElement('button');b.className='btn btn-primary btn-sm';b.style.marginTop='0';b.textContent='🗳️ Abrir la votación';b.onclick=showVoteModal;ex.appendChild(b);
-    if(game.lastLynched!==null&&game.lastLynched!==undefined&&game.day===0)infoBox(ex,'Linchado hoy: <b>'+nm(game.lastLynched)+'</b>');
   }
 }
 
@@ -815,20 +883,22 @@ function renderVote(){
   if(v.solo)notas+='🔁 Segunda ronda: solo entre los empatados<br>';
   if(fasePhones()&&game.votosDia)notas+=`📱 Han votado <b>${Object.keys(game.votosDia).length}</b> de <b>${Object.keys(game.votosDia).length+Flow.pendientes(game).length}</b> desde sus móviles<br>`;
   if(notas)infoBox(body,notas);
+  const manos=candidatos.reduce((n,p)=>n+(v.counts[p.idx]||0),0),maxManos=Engine.votantes(game).length;
+  const cab=document.createElement('div');cab.className='pk-label';cab.textContent=`Manos levantadas: ${manos} de ${maxManos}`;body.appendChild(cab);
   candidatos.forEach(p=>{
     const blocked=!Engine.puedeSerVotado(game,p.idx);
     const row=document.createElement('div');row.className='vote-row'+(blocked?' blocked':'');
-    row.innerHTML=`<div class="vn">${p.idx+1}. ${esc(p.name)}${p.insignia?' 👮':''}${blocked?' 🛡️':''}</div>`;
+    row.innerHTML=`<div class="vn">${p.idx+1}. ${esc(p.name)}${p.insignia?' 🏅':''}${blocked?' 🛡️':''}</div>`;
     if(!blocked){
-      const m=document.createElement('button');m.className='rnd';m.textContent='−';m.onclick=()=>voteChange(p.idx,-1);
+      const m=document.createElement('button');m.className='rnd';m.textContent='−';m.setAttribute('aria-label','Quitar un voto a '+p.name);m.disabled=!v.counts[p.idx];m.onclick=()=>voteChange(p.idx,-1);
       const c=document.createElement('div');c.className='vc';c.textContent=v.counts[p.idx]||0;
-      const pl=document.createElement('button');pl.className='rnd';pl.textContent='+';pl.onclick=()=>voteChange(p.idx,1);
+      const pl=document.createElement('button');pl.className='rnd';pl.textContent='+';pl.setAttribute('aria-label','Sumar un voto a '+p.name);pl.disabled=manos>=maxManos;pl.onclick=()=>voteChange(p.idx,1);
       row.append(m,c,pl);
     }
     body.appendChild(row);
   });
   if(alg&&!alg.preso){
-    const lab=document.createElement('div');lab.className='pk-label';lab.textContent=`Voto doble de ${alg.name} (👮 cuenta una vez más): a…`;body.appendChild(lab);
+    const lab=document.createElement('div');lab.className='pk-label';lab.textContent=`Voto doble de ${alg.name} (🏅 cuenta una vez más): a…`;body.appendChild(lab);
     const sel=document.createElement('select');
     sel.innerHTML='<option value="">— no vota / ya contado —</option>'+candidatos.filter(p=>Engine.puedeSerVotado(game,p.idx)).map(p=>`<option value="${p.idx}"${v.alguacil===p.idx?' selected':''}>${esc(p.name)}</option>`).join('');
     sel.onchange=()=>{v.alguacil=sel.value===''?null:+sel.value;renderVote();};
@@ -848,10 +918,11 @@ function renderVote(){
       mk('🔁 Votar de nuevo entre los empatados','btn-dark btn-sm',()=>{game.vote={counts:{},alguacil:null,solo:t.top};renderVote();});
     }
   }
-  mk('Nadie es eliminado','btn-ghost btn-sm',()=>{closeVoteModal();game.vote=null;toast('Hoy no se elimina a nadie');});
+  mk('Nadie es eliminado','btn-ghost btn-sm',()=>{snap();closeVoteModal();game.vote=null;marcarVotado(null);if(cfg.mode===2)renderStep();toast('Hoy no se elimina a nadie');});
 }
+function marcarVotado(idx){game.votoNoche=game.night;game.linchadoHoy=idx;}
 function doLynch(idx){
-  closeVoteModal();
+  snap();closeVoteModal();
   const h=Engine.herederaElegible(game,idx);
   if(h&&fasePhones()){ // la Heredera decide en su móvil; el narrador puede saltarlo
     game.lynchPendiente=idx;Flow.abrirHeredera(game,idx);game.preguntados=[h.idx];
@@ -864,7 +935,7 @@ function doLynch(idx){
 function finalizarLinchamiento(idx,ev){
   const target=game.assigned[idx];
   ev.push(...Engine.lynch(game,idx));
-  game.vote=null;game.lynchPendiente=null;
+  game.vote=null;game.lynchPendiente=null;marcarVotado(idx);
   afterAct();renderPlayersMini();
   if(cfg.mode===2&&document.getElementById('scr-guided').classList.contains('active'))renderStep();
   toast(`☠️ ${target.name} es linchado`+(ev.length?' · '+ev[ev.length-1]:''));
@@ -881,32 +952,40 @@ function saltarHeredera(){continuarLinchamiento();}
 function openSheet(i){
   game.sheetTarget=i;const p=game.assigned[i];
   document.getElementById('sheetName').textContent=p.name;
-  let st=[];if(!p.vivo)st.push('muerto');if(p.revived)st.push('revivido');if(p.insignia)st.push('alguacil');if(p.lobo)st.push('lobo');if(p.amor)st.push('enamorado');if(p.modelo)st.push('modelo');if(p.inmune)st.push('inmune');if(p.preso)st.push('preso');
+  let st=[];if(!p.vivo)st.push('muerto');if(p.revived)st.push('revivido');if(p.insignia)st.push('alguacil');if(p.lobo)st.push('lobo');if(p.amor)st.push('enamorado');if(p.modelo)st.push('modelo');if(p.inmune)st.push('inmune');if(p.preso)st.push('preso');if(p.vivo&&game.infected===i)st.push('infectado');
   document.getElementById('sheetSub').textContent=st.length?'Estado: '+st.join(', '):'Sin marcas';
   ['saNoche','saVoto'].forEach(id=>document.getElementById(id).style.display=p.vivo?'':'none');
   document.getElementById('saRev').style.display=p.vivo?'none':'';
+  document.getElementById('saLobo').style.display=p.vivo&&!p.roles.some(r=>Engine.WOLF_ROLES.includes(r))?'':'none'; // un lobo de carta ya lo es
+  [['saLobo','lobo'],['saAmor','amor'],['saModelo','modelo'],['saInmune','inmune'],['saPreso','preso']].forEach(([id,k])=>{
+    const b=document.getElementById(id);b.classList.toggle('on',!!p[k]);b.setAttribute('aria-pressed',String(!!p[k]));if(id!=='saLobo')b.style.display=p.vivo?'':'none';});
   document.getElementById('sheetBg').classList.add('open');
 }
 function closeSheet(){document.getElementById('sheetBg').classList.remove('open');}
 function closeSheetBg(e){if(e.target.id==='sheetBg')closeSheet();}
 function act(what){
   const p=game.assigned[game.sheetTarget];let ev=[];
-  if(what==='noche'||what==='voto')ev=Engine.kill(game,p.idx,what);
+  if(what==='voto'){closeSheet();doLynch(p.idx);return;} // mismo camino que la votación: Heredera, Médium…
+  if(what==='amor'&&!p.amor&&game.assigned.filter(x=>x.amor).length>=2){toast('Ya hay dos enamorados: quita uno antes');return;}
+  snap();
+  const inf=game.infected;
+  if(what==='noche')ev=Engine.kill(game,p.idx,what);
   else if(what==='revivir')ev=Engine.revive(game,p.idx);
+  else if(what==='modelo'){const on=!p.modelo;game.assigned.forEach(x=>{x.modelo=false;});p.modelo=on;}
   else p[what]=!p[what];
+  if(game.infected!==inf&&game.infected!==null&&game.infected!==undefined)ev.push('🐀 '+game.assigned[game.infected].name+' queda infectado: morirá la noche siguiente');
   closeSheet();afterAct();
-  if(ev.length)toast(ev[ev.length-1]);
+  if(ev.length)toast(ev.join('\n'));
 }
 
 /* ===== NAV / UTIL ===== */
 function show(id){document.querySelectorAll('.screen').forEach(s=>s.classList.remove('active'));document.getElementById(id).classList.add('active');window.scrollTo(0,0);if(typeof guardarEstado==='function')guardarEstado();}
 function confirmHome(){
-  if(window.Online&&Online.activo()&&Online.esAnfitrion()){if(Online.partidaEnCurso()&&confirm('¿Volver a la sala? Se perderá la partida actual (los jugadores siguen conectados).'))Online.alLobby();return;}
-  if(confirm('¿Volver al inicio? Se perderá la partida actual.'))show('scr-config');
+  if(window.Online&&Online.activo()&&Online.esAnfitrion()){if(Online.partidaEnCurso()&&confirm('¿Volver a la sala? Se perderá la partida actual (los jugadores siguen conectados).')){hist=[];Online.alLobby();return true;}return false;}
+  if(!confirm('¿Volver al inicio? Se perderá la partida actual.'))return false;
+  hist=[];show('scr-config');return true;
 }
-function toast(m){const t=document.getElementById('toast');t.textContent=m;t.classList.add('show');clearTimeout(t._t);t._t=setTimeout(()=>t.classList.remove('show'),2200);}
-function openResults(from){game.resultsFrom=from;renderResults('resBox');show('scr-results');}
-function backFromResults(){show(game.resultsFrom);if(game.resultsFrom==='scr-game')renderDeathGrid();else renderPlayersMini();}
+function toast(m){const t=document.getElementById('toast');t.textContent=m;t.classList.add('show');clearTimeout(t._t);t._t=setTimeout(()=>t.classList.remove('show'),1700+String(m).length*30);}
 
 /* ===== REGLAS ===== */
 function openRules(){buildRules();document.getElementById('rulesModal').classList.add('open');}
@@ -920,10 +999,10 @@ function buildRules(){
   <div class="rule-block"><h3>📖 Narrador</h3>${cl(['narrador'])}</div>
   <div class="rule-block"><h3>🐺 Lobos</h3>${cl(['lobo','loboAlfa','loboJudas','loboRojo'])}<p style="margin-top:8px">Recomendados: 2 (5–11 jug.) · 3 (12–16) · 4 (17–20) · 5 (21–25).</p></div>
   <div class="rule-block"><h3>🧑‍🌾 Aldeanos</h3>${cl(['aldeano','vidente','borracho','bruja','cazador','careto','cupido','heredera','inquisidor','jabali','ladron','medium','nina','ninoSalvaje','policia','zorra','rata'])}</div>
-  <div class="rule-block"><h3>👮 Alguacil/Insignia</h3>${cl(['insignia'])}<p style="margin-top:8px">Aleatorio: se asigna al inicio. Por votación: el narrador lo asigna en cualquier momento del debate.</p></div>
+  <div class="rule-block"><h3>🏅 Alguacil/Insignia</h3>${cl(['insignia'])}<p style="margin-top:8px">Aleatorio: se asigna al inicio. Por votación: el narrador lo asigna en cualquier momento del debate.</p></div>
   <div class="rule-block"><h3>🎴×2 Cartas dobles</h3><p>Un jugador puede tener dos cartas cuando: tiene la <b>Insignia</b>; es maldecido por el <b>Lobo Alfa</b>; el <b>Niño Salvaje</b> se convierte; la <b>Heredera</b> hereda; el <b>Ladrón</b> cambia su carta; el <b>Careto</b> intercambia la suya.</p></div>
   <div class="rule-block"><h3>💘 Enamorados</h3><p>Si muere uno, el otro muere de pena al instante. Pueden votar a su amado. Si son Aldeano+Lobo, su objetivo cambia: vencer juntos eliminando a todos los demás.</p></div>
-  <div class="rule-block"><h3>🗳️ Votación y empates</h3><p>El más votado es linchado y muestra su carta. La Insignia vale 2 votos y decide empates. <b>Empate técnico</b> (mismos lobos que aldeanos) = victoria de los lobos.</p></div>
+  <div class="rule-block"><h3>🗳️ Votación y empates</h3><p>El más votado es linchado y muestra su carta. La Insignia vale 2 votos y decide empates. <b>Empate técnico</b> (mismos lobos que aldeanos) = victoria de los lobos: el narrador puede declararla desde «🏁 Fin».</p></div>
   <div class="rule-block"><h3>🌙 Orden de la noche</h3>
     <p><b>Turno preliminar (solo 1ª noche):</b> Ladrón · Niño Salvaje · Jabalí · Niña · Cupido · Enamorados.</p>
     <p><b>Turno normal (cada noche):</b> Manada · Víctima del Alfa · Lobo Rojo · Lobo Judas · Bruja · Vidente · Zorra · Policía · Inquisidor · Careto · Médium · El pueblo despierta · Debate · Votación · El pueblo duerme.</p>
@@ -1027,9 +1106,21 @@ if('serviceWorker' in navigator&&location.protocol.startsWith('http')){
 }
 
 
+/* ===== VENTANAS: el fondo no se desplaza y Escape cierra ===== */
+(function ventanas(){
+  const V='.modal-bg.open,.sheet-bg.open';
+  const ob=new MutationObserver(()=>document.body.classList.toggle('locked',!!document.querySelector(V)));
+  document.querySelectorAll('.modal-bg,.sheet-bg').forEach(m=>ob.observe(m,{attributes:true,attributeFilter:['class']}));
+  document.addEventListener('keydown',e=>{
+    if(e.key!=='Escape')return;
+    const m=[...document.querySelectorAll('.modal-bg.open')].pop();
+    if(m)m.querySelector('.close-x').click();else closeSheet();
+  });
+})();
+
 /* ===== ACCESIBILIDAD: los elementos que se pulsan con el dedo también se manejan con teclado y lectores de pantalla ===== */
 (function accesibilidad(){
-  const SEL='.pm,.role-chk,.mode-card,.alg-player,.sa,.lad-card,.imode-btn';
+  const SEL='.pm,.flip,.collap>.head,.role-chk,.mode-card,.alg-player,.sa,.lad-card,.imode-btn';
   const marcar=n=>{if(n.nodeType!==1)return;(n.matches&&n.matches(SEL)?[n]:[]).concat([...n.querySelectorAll?n.querySelectorAll(SEL):[]]).forEach(e=>{if(!e.hasAttribute('tabindex')&&e.tagName!=='BUTTON'){e.setAttribute('tabindex','0');e.setAttribute('role','button');}});};
   marcar(document.body);
   new MutationObserver(ms=>ms.forEach(m=>m.addedNodes.forEach(marcar))).observe(document.body,{childList:true,subtree:true});

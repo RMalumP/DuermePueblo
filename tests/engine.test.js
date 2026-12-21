@@ -532,3 +532,25 @@ test('puntuación: Lobo Judas vivo pero no solo no cobra los 30; ajuste manual s
   const rows=E.puntuar(g,{k:'lobos'});
   assert.equal(fila(rows,0).superv,0);assert.equal(fila(rows,2).poder,4);
 });
+
+/* ===== regresiones ===== */
+test('Ladrón externo: nunca se empieza sin lobos (salvo que deba coger uno)',()=>{
+  const {OPTIONAL}=require('../js/data.js');
+  const optional={};OPTIONAL.forEach(([k])=>{optional[k]=k==='ladron';});
+  for(let i=0;i<4000;i++){
+    const g=E.createGame({players:8,wolves:i%2+1,narrator:'random',narratorEnabled:true,names:[],optional,insigniaMode:'random',ladronMode:'externo'});
+    assert.ok(g.assigned.some(E.isWolf)||E.ladronMustChoose(g));
+    assert.equal(g.deck.length,g.assigned.filter(p=>!p.isNar).length+2,'el guion conoce también las cartas sobrantes');
+  }
+});
+test('el día avanza al resolver la noche y el Médium olvida al linchado de anteayer',()=>{
+  const g=E.createGame({players:6,wolves:1,narrator:'none',narratorEnabled:false,names:[],optional:{},ladronMode:'externo'});
+  E.resolveNight(g,{});assert.equal(g.day,1);
+  E.lynch(g,g.assigned.find(p=>!E.isWolf(p)).idx);E.nextCycle(g);assert.equal(g.night,2);assert.equal(g.day,1);assert.notEqual(g.lastLynched,null);
+  E.resolveNight(g,{});assert.equal(g.day,2);assert.equal(g.lastLynched,null);
+});
+test('sin supervivientes no queda bloqueado el disparo del Cazador',()=>{
+  const g=E.createGame({players:5,wolves:1,narrator:'none',narratorEnabled:false,names:[],optional:{},ladronMode:'externo'});
+  g.assigned.forEach((p,i)=>{p.roles=['cazador'];p.vivo=i===0;});E.kill(g,0,'voto');
+  assert.equal(E.checkWin(g).k,'nadie');
+});
